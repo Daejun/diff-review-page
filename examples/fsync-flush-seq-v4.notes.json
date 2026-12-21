@@ -1,0 +1,742 @@
+{
+ "schema": 1,
+ "kind": "own",
+ "title": "fsync-flush-seq v4: inodegc throttle을 고치고, 뒤에 성공한 flush가 있으면 fsync가 자기 flush를 건너뛴다",
+ "short_title": "fsync-flush-seq v4 diff 리뷰",
+ "tree": "/dev/shm/diff-review-example/linux",
+ "base": "b9b0c3f18891bffdc13f27669ccc398b5b34a330",
+ "tip": "78d5bf136239b7baf15946c8c9a5a487f359b8f0",
+ "base_name": "xfs-linux for-next 22d6f14a698a의 fs/xfs",
+ "tip_name": "main",
+ "label": "fsync-flush-seq-v4",
+ "workspace": "",
+ "workdir": "",
+ "tool": "Claude Code",
+ "model": "claude-opus-5-5",
+ "sources": [],
+ "verdict": {
+  "what": "patch 1은 이미 곧 돌 inodegc work를 다시 걸지 않아, 기다리던 unlink가 일찍 풀리지 않게 합니다. patch 2는 flush에 번호를 매겨, 내 data write 뒤에 보낸 flush가 성공했으면 fsync가 자기 flush를 건너뜁니다.",
+  "concern": "driver가 PREFLUSH 오류를 버리면 건너뛴 fsync가 그 오류를 놓칩니다. commit message도 이것을 적습니다.",
+  "next": "이 page는 skill의 예시라 할 일이 없습니다.",
+  "extra": []
+ },
+ "behaviour": [
+  {
+   "id": "B1",
+   "input": "대기열이 256개를 넘어 기다리는 task가 있고, 같은 CPU에서 다른 task가 inode를 넣는다",
+   "base": "work를 떼어 다시 건다",
+   "new": "곧 돌 work면 건드리지 않는다",
+   "commit": "5d00bbd8e72c",
+   "certainty": "code",
+   "base_evidence": [
+    {
+     "rev": "base",
+     "path": "fs/xfs/xfs_icache.c",
+     "lines": "2218-2219",
+     "quote": "mod_delayed_work_on(current_cpu(), mp->m_inodegc_wq, &gc->work, queue_delay);"
+    }
+   ],
+   "new_evidence": [
+    {
+     "rev": "tip",
+     "path": "fs/xfs/xfs_icache.c",
+     "lines": "463-465",
+     "quote": "if (delayed_work_pending(&gc->work) && !timer_pending(&gc->work.timer)) return;"
+    }
+   ],
+   "units": [
+    "1:fs/xfs/xfs_icache.c:xfs_inodegc_queue"
+   ],
+   "note": "commit message에 따르면 base에서는 이때 기다리던 task가 일찍 풀립니다."
+  },
+  {
+   "id": "B2",
+   "input": "fsync의 log force가 내보낸 log가 없고, 내 data write 뒤에 다른 task가 보낸 flush가 성공했다",
+   "base": "자기 flush를 보내고 기다린다",
+   "new": "flush 없이 0을 돌려준다",
+   "commit": "78d5bf136239",
+   "certainty": "code",
+   "base_evidence": [
+    {
+     "rev": "base",
+     "path": "fs/xfs/xfs_file.c",
+     "lines": "124-125",
+     "quote": "if (!log_flushed) return blkdev_issue_flush(xfs_inode_buftarg(ip)->bt_bdev);"
+    }
+   ],
+   "new_evidence": [
+    {
+     "rev": "tip",
+     "path": "fs/xfs/xfs_file.c",
+     "lines": "132-133",
+     "quote": "if (log_flushed || xfs_buftarg_flushed_since(btp, submit_seq)) return 0;"
+    }
+   ],
+   "units": [
+    "2:fs/xfs/xfs_file.c:xfs_file_fsync"
+   ],
+   "note": ""
+  },
+  {
+   "id": "B3",
+   "input": "volatile write cache가 없는 device에서 fsync한다",
+   "base": "자기 log force가 log를 내보내지 않았으면 flush를 부른다",
+   "new": "같다",
+   "commit": "78d5bf136239",
+   "certainty": "code",
+   "base_evidence": [
+    {
+     "rev": "base",
+     "path": "fs/xfs/xfs_file.c",
+     "lines": "124-125",
+     "quote": "if (!log_flushed) return blkdev_issue_flush(xfs_inode_buftarg(ip)->bt_bdev);"
+    }
+   ],
+   "new_evidence": [
+    {
+     "rev": "tip",
+     "path": "fs/xfs/xfs_buf.h",
+     "lines": "399-400",
+     "quote": "if (!bdev_write_cache(btp->bt_bdev)) return 0;"
+    }
+   ],
+   "units": [
+    "2:fs/xfs/xfs_buf.h:xfs_buftarg_flush_start"
+   ],
+   "note": "번호가 늘 0이라 다른 flush를 근거로 건너뛰는 일이 없습니다."
+  }
+ ],
+ "message_claims": [
+  {
+   "commit": "5d00bbd8e72c",
+   "quote": "A task that finds more than 256 inodes queued for inactivation on its CPU flushes the inodegc work.",
+   "verdict": "holds",
+   "note": "",
+   "evidence": [
+    {
+     "rev": "tip",
+     "path": "fs/xfs/xfs_icache.c",
+     "lines": "2192-2193",
+     "quote": "if (items > XFS_INODEGC_MAX_BACKLOG) return true;"
+    }
+   ],
+   "units": [
+    "1:fs/xfs/xfs_icache.c:xfs_inodegc_queue"
+   ]
+  },
+  {
+   "commit": "5d00bbd8e72c",
+   "quote": "The next task that queues an inode there requeues that work with mod_delayed_work_on(), and the flush completes before the worker has run.",
+   "verdict": "unverified",
+   "note": "다시 거는 것은 code로 맞습니다. flush가 먼저 끝나는 것은 `kernel/workqueue.c`의 동작이라, `fs/xfs`만 넣은 예시 저장소로는 확인하지 못합니다.",
+   "evidence": [
+    {
+     "rev": "base",
+     "path": "fs/xfs/xfs_icache.c",
+     "lines": "2218-2219",
+     "quote": "mod_delayed_work_on(current_cpu(), mp->m_inodegc_wq, &gc->work, queue_delay);"
+    }
+   ],
+   "units": [
+    "1:fs/xfs/xfs_icache.c:xfs_inodegc_queue"
+   ]
+  },
+  {
+   "commit": "5d00bbd8e72c",
+   "quote": "1024  4300 -> 4284  13.68 s -> 0.38 s",
+   "verdict": "needs-run",
+   "note": "측정값입니다. 이 page를 만들면서 다시 재지 않았습니다.",
+   "evidence": [],
+   "units": []
+  },
+  {
+   "commit": "78d5bf136239",
+   "quote": "fsync sends its own cache flush unless its log force wrote out the iclog it waited for.",
+   "verdict": "holds",
+   "note": "",
+   "evidence": [
+    {
+     "rev": "base",
+     "path": "fs/xfs/xfs_file.c",
+     "lines": "124-125",
+     "quote": "if (!log_flushed) return blkdev_issue_flush(xfs_inode_buftarg(ip)->bt_bdev);"
+    }
+   ],
+   "units": [
+    "2:fs/xfs/xfs_file.c:xfs_file_fsync"
+   ]
+  },
+  {
+   "commit": "78d5bf136239",
+   "quote": "Number the flushes that the log and fsync send to devices with a volatile write cache.",
+   "verdict": "holds",
+   "note": "",
+   "evidence": [
+    {
+     "rev": "tip",
+     "path": "fs/xfs/xfs_buf.h",
+     "lines": "399-401",
+     "quote": "if (!bdev_write_cache(btp->bt_bdev)) return 0; return atomic64_inc_return(&btp->bt_flush_submitted);"
+    }
+   ],
+   "units": [
+    "2:fs/xfs/xfs_buf.h:xfs_buftarg_flush_start"
+   ]
+  }
+ ],
+ "questions": [
+  {
+   "q": "flush와 stop에서는 왜 곧 돌 work도 다시 거나?",
+   "why": "나머지 길은 모두 다시 걸지 않게 바뀌었습니다.",
+   "units": [
+    "1:fs/xfs/xfs_icache.c:xfs_inodegc_flush",
+    "1:fs/xfs/xfs_icache.c:xfs_inodegc_queue_all"
+   ],
+   "answer": "곧 돌 work라도 아직 workqueue에 없을 수 있고, 그러면 `flush_workqueue()`가 그 work를 기다리지 않습니다. 함수 주석(`fs/xfs/xfs_icache.c:468-472`)에 적혀 있습니다.",
+   "answer_source": {
+    "type": "own-choice"
+   }
+  },
+  {
+   "q": "pNFS commit, zone GC, unmount가 보내는 flush에는 왜 번호를 붙이지 않나?",
+   "why": "`fs/xfs/xfs_pnfs.c:399`, `fs/xfs/xfs_zone_gc.c:1028`, `fs/xfs/xfs_super.c:445-452`는 그대로입니다. 번호 없는 flush는 세지 않으므로 fsync가 덜 건너뛸 뿐 안전에는 영향이 없습니다.",
+   "units": [
+    "2:fs/xfs/xfs_buf.h:xfs_buftarg_flush_start"
+   ],
+   "answer": null,
+   "answer_source": null
+  }
+ ],
+ "not_covered": [
+  "실행하지 않고 code로만 대조했습니다. 성능 수치는 commit message의 것입니다.",
+  "예시 저장소에는 `fs/xfs`만 있어서 block layer와 workqueue의 code는 보지 않았습니다."
+ ],
+ "commits": [
+  {
+   "sha": "5d00bbd8e72cdf671194cf217ae44d037085c3a6",
+   "summary": "inodegc throttle이 다음 unlink 때문에 일찍 풀리지 않게 한다",
+   "background": "link가 모두 지워진 inode처럼 정리할 것이 남은 inode는 바로 없애지 않습니다. CPU마다 있는 대기열에 넣고, worker가 나중에 block을 돌려주는 정리(inactivation)를 합니다. 이 일을 inodegc라고 합니다. 대기열이 길어지면 file을 지우던 task가 worker를 기다립니다. patch 1은 이 기다림이 일찍 풀리는 것을 고칩니다.",
+   "leaves": [
+    {
+     "name": "mod_delayed_work_on",
+     "note": "work를 예약하거나 시각을 바꿉니다. 이미 workqueue에 있던 work도 빼서 다시 겁니다."
+    },
+    {
+     "name": "flush_delayed_work",
+     "note": "timer를 기다리던 work면 바로 돌게 하고, 끝날 때까지 기다립니다."
+    },
+    {
+     "name": "xfs_inodegc_wait_all",
+     "note": "지금까지 건 inodegc work가 끝날 때까지 기다리고 오류를 모읍니다."
+    }
+   ],
+   "order": [
+    "1:fs/xfs/xfs_icache.c:xfs_inodegc_schedule",
+    "1:fs/xfs/xfs_icache.c:xfs_inodegc_queue",
+    "1:fs/xfs/xfs_icache.c:xfs_inodegc_shrinker_scan",
+    "1:fs/xfs/xfs_icache.c:xfs_inodegc_push",
+    "1:fs/xfs/xfs_icache.c:xfs_iget_cache_hit",
+    "1:fs/xfs/xfs_icache.c:xfs_inodegc_flush",
+    "1:fs/xfs/xfs_icache.c:xfs_inodegc_queue_all"
+   ]
+  },
+  {
+   "sha": "78d5bf136239b7baf15946c8c9a5a487f359b8f0",
+   "summary": "fsync가 뒤에 성공한 flush를 번호로 알아보고 자기 flush를 건너뛴다",
+   "background": "fsync는 data write 뒤에 device의 volatile cache를 비우는 flush까지 끝나야 안전합니다. 자기 log force가 log를 내보냈으면 그때 나간 flush로 충분하고, 아니면 flush를 따로 보냅니다. 그런데 내 data write가 끝난 뒤에 다른 task가 보낸 flush가 성공했다면 내 data도 이미 안전합니다. patch 2는 flush에 번호를 매겨 이 경우를 알아보고, 자기 flush를 건너뜁니다.",
+   "leaves": [
+    {
+     "name": "blkdev_issue_flush",
+     "note": "device cache를 flush하고 끝날 때까지 기다립니다."
+    },
+    {
+     "name": "xfs_log_force_inode",
+     "note": "이 inode의 변경이 log에 안전하게 쓰일 때까지 log를 내보냅니다."
+    },
+    {
+     "name": "submit_bio",
+     "note": "I/O 하나를 block layer에 보냅니다."
+    }
+   ],
+   "order": [
+    "2:fs/xfs/xfs_file.c:xfs_file_fsync",
+    "2:fs/xfs/xfs_buf.h:xfs_buftarg_flush_seq",
+    "2:fs/xfs/xfs_buf.c:xfs_buftarg_flushed_since",
+    "2:fs/xfs/xfs_buf.c:xfs_buftarg_flush",
+    "2:fs/xfs/xfs_buf.h:xfs_buftarg_flush_start",
+    "2:fs/xfs/xfs_buf.c:xfs_buftarg_flush_done",
+    "2:fs/xfs/xfs_buf.h:struct xfs_buftarg",
+    "2:fs/xfs/xfs_log.c:xlog_write_iclog",
+    "2:fs/xfs/xfs_log.c:xlog_flush_data_caches",
+    "2:fs/xfs/xfs_log.c:xlog_flush_async",
+    "2:fs/xfs/xfs_log.c:xlog_ioend_work",
+    "2:fs/xfs/xfs_log_priv.h:struct xlog_in_core",
+    "2:fs/xfs/xfs_buf.h:(file scope)"
+   ]
+  }
+ ],
+ "units": {
+  "1:fs/xfs/xfs_icache.c:xfs_inodegc_schedule": {
+   "hash": "23f4267c7b80",
+   "stale": false,
+   "kind": "logic",
+   "mechanical_reason": "",
+   "role": {
+    "short": "worker 실행을 예약",
+    "does": "한 CPU의 inodegc worker를 delay 뒤에 돌도록 예약합니다. 이미 곧 돌 예정이면 건드리지 않습니다.",
+    "when": "inode를 대기열에 넣을 때, 대기열을 재촉할 때, memory가 모자랄 때."
+   },
+   "change": "새 함수입니다. timer 없이 pending인 work는 그대로 두고, 나머지만 mod_delayed_work_on()으로 겁니다.",
+   "line_notes": [],
+   "why": "대기 중인 work를 다시 걸면, 그 work를 기다리던 task가 worker가 돌기 전에 풀려납니다.",
+   "why_source": {
+    "type": "commit-msg",
+    "commit": "5d00bbd8e72c",
+    "quote": "and the flush completes before the worker has run."
+   },
+   "cases": [],
+   "risks": []
+  },
+  "1:fs/xfs/xfs_icache.c:xfs_inodegc_queue_all": {
+   "hash": "430957eb76dc",
+   "stale": false,
+   "kind": "logic",
+   "mechanical_reason": "",
+   "role": {
+    "short": "모든 대기열의 work를 무조건 다시 걸기",
+    "does": "inode가 있는 모든 대기열의 work를 바로 돌도록 겁니다. 걸 것이 있었는지를 돌려줍니다.",
+    "when": "flush, stop, start에서. flush와 stop은 이어서 flush_workqueue()로 기다리므로, workqueue에 빠진 work가 없어야 합니다."
+   },
+   "change": "code는 같습니다. 왜 여기서는 곧 돌 work도 다시 거는지 주석에 적었습니다.",
+   "line_notes": [],
+   "why": "뒤이어 flush_workqueue()로 기다리는 호출이 빠뜨리는 work가 없게 합니다.",
+   "why_source": {
+    "type": "own-choice"
+   },
+   "cases": [],
+   "risks": []
+  },
+  "1:fs/xfs/xfs_icache.c:xfs_iget_cache_hit": {
+   "hash": "0d71c685af8d",
+   "stale": false,
+   "kind": "logic",
+   "mechanical_reason": "",
+   "role": {
+    "short": "cache에서 찾은 inode를 써도 되는지 검사",
+    "does": "inode cache에서 찾은 inode를 지금 써도 되는지 보고, 되면 reference를 잡아 줍니다(reclaim을 기다리던 inode면 되살립니다). 정리를 기다리는 inode인데 link가 남아 있으면, worker를 재촉하고 -EAGAIN을 돌려주어 다시 찾게 합니다.",
+    "when": "inode 번호로 inode를 찾을 때 (xfs_iget)."
+   },
+   "change": "xfs_inodegc_queue_all() 대신 xfs_inodegc_push()를 부릅니다. enabled 검사는 그 안에 있습니다. 이제 이 길에서도 push tracepoint가 찍힙니다.",
+   "line_notes": [],
+   "why": "이 길도 worker를 기다리지 않으므로 재촉만 하는 push로 충분합니다.",
+   "why_source": {
+    "type": "commit-msg",
+    "commit": "5d00bbd8e72c",
+    "quote": "Leave the work alone when it is already queued to run now."
+   },
+   "cases": [],
+   "risks": []
+  },
+  "1:fs/xfs/xfs_icache.c:xfs_inodegc_push": {
+   "hash": "81ff9119ba83",
+   "stale": false,
+   "kind": "logic",
+   "mechanical_reason": "",
+   "role": {
+    "short": "모든 대기열을 재촉, 기다리지 않음",
+    "does": "모든 CPU의 대기열을 바로 처리하도록 재촉합니다. 끝날 때까지 기다리지는 않습니다.",
+    "when": "statfs나 quota 보고를 시작할 때처럼 곧 정리될 공간이 수치에 반영되면 좋을 때, 정리를 기다리는 inode를 다시 찾았을 때."
+   },
+   "change": "xfs_inodegc_queue_all() 대신 직접 loop를 돌며 xfs_inodegc_schedule()을 부릅니다.",
+   "line_notes": [],
+   "why": "재촉만 하는 함수라, 곧 돌 work를 다시 걸 까닭이 없습니다.",
+   "why_source": {
+    "type": "commit-msg",
+    "commit": "5d00bbd8e72c",
+    "quote": "Leave the work alone when it is already queued to run now."
+   },
+   "cases": [],
+   "risks": []
+  },
+  "1:fs/xfs/xfs_icache.c:xfs_inodegc_flush": {
+   "hash": "ae8ccac4e09c",
+   "stale": false,
+   "kind": "logic",
+   "mechanical_reason": "",
+   "role": {
+    "short": "모든 대기열을 처리하고 기다림",
+    "does": "지금 대기열에 있는 inode를 모두 정리하고, 끝날 때까지 기다린 뒤 오류를 돌려줍니다.",
+    "when": "빈 공간이 모자랄 때, unmount, quotacheck, log recovery처럼 정리가 끝나 있어야 할 때."
+   },
+   "change": "xfs_inodegc_push() 대신 xfs_inodegc_queue_all()을 직접 불러, 전처럼 모두 다시 겁니다. 이 길에서는 push tracepoint가 더 찍히지 않습니다.",
+   "line_notes": [],
+   "why": "flush_workqueue()로 기다리는 함수라, 아직 workqueue에 없는 work까지 확실히 올려야 합니다.",
+   "why_source": {
+    "type": "own-choice"
+   },
+   "cases": [],
+   "risks": []
+  },
+  "1:fs/xfs/xfs_icache.c:xfs_inodegc_queue": {
+   "hash": "19199bd5e2ae",
+   "stale": false,
+   "kind": "logic",
+   "mechanical_reason": "",
+   "role": {
+    "short": "정리할 inode를 대기열에 추가",
+    "does": "정리할 inode를 지금 CPU의 대기열에 넣고 worker를 예약합니다(inodegc가 꺼져 있으면 넣기만 합니다). 대기열이 256개를 넘었거나 memory shrinker가 재촉했으면, worker가 끝날 때까지 이 task를 기다리게 합니다(throttle). NOFS 구간의 task는 deadlock을 피하려고 기다리지 않습니다.",
+    "when": "VFS가 inode를 버릴 때, 정리할 것이 남아 있으면 (xfs_inode_mark_reclaimable)."
+   },
+   "change": "work를 거는 호출 하나만 바뀝니다. 기다리는 조건은 그대로입니다.",
+   "line_notes": [
+    {
+     "line": "flush_delayed_work(&gc->work);",
+     "note": "여기서 기다립니다. 전에는 다음 task가 work를 다시 걸면 worker가 돌기 전에 풀릴 수 있었습니다."
+    }
+   ],
+   "why": "같은 CPU에서 다음 task가 앞 task의 기다림을 끝내지 않게 합니다.",
+   "why_source": {
+    "type": "commit-msg",
+    "commit": "5d00bbd8e72c",
+    "quote": "Leave the work alone when it is already queued to run now."
+   },
+   "cases": [],
+   "risks": []
+  },
+  "1:fs/xfs/xfs_icache.c:xfs_inodegc_shrinker_scan": {
+   "hash": "5196ba1bfe8d",
+   "stale": false,
+   "kind": "logic",
+   "mechanical_reason": "",
+   "role": {
+    "short": "memory가 모자랄 때 worker를 재촉",
+    "does": "inode가 있는 모든 대기열의 worker를 바로 돌게 합니다. 정리가 끝난 inode라야 memory에서 내보낼 수 있기 때문입니다. shrinker_hits도 올려서, 그 대기열에 inode를 넣는 task를 기다리게 합니다.",
+    "when": "memory reclaim이 shrinker를 부를 때."
+   },
+   "change": "work를 거는 호출 하나만 바뀝니다.",
+   "line_notes": [],
+   "why": "shrinker도 worker를 기다리지 않으므로, 곧 돌 work를 다시 걸 까닭이 없습니다.",
+   "why_source": {
+    "type": "commit-msg",
+    "commit": "5d00bbd8e72c",
+    "quote": "Leave the work alone when it is already queued to run now."
+   },
+   "cases": [],
+   "risks": []
+  },
+  "2:fs/xfs/xfs_buf.c:xfs_buftarg_flush_done": {
+   "hash": "533582d6863a",
+   "stale": false,
+   "kind": "logic",
+   "mechanical_reason": "",
+   "role": {
+    "short": "성공한 flush의 번호 기록",
+    "does": "이 번호의 flush가 성공했다고 적습니다. 순서가 뒤바뀌어 끝나도 가장 큰 번호가 남습니다.",
+    "when": "flush가 오류 없이 끝난 뒤. 실패한 flush는 부르지 않습니다."
+   },
+   "change": "새 함수입니다. 더 작은 번호가 큰 번호를 덮지 않도록 cmpxchg로 올립니다.",
+   "line_notes": [],
+   "why": "성공한 flush의 번호가 남아야 fsync가 그 flush를 알아봅니다.",
+   "why_source": {
+    "type": "commit-msg",
+    "commit": "78d5bf136239",
+    "quote": "Skip the fsync flush once a flush submitted after the data writes completed has succeeded."
+   },
+   "cases": [],
+   "risks": []
+  },
+  "2:fs/xfs/xfs_buf.c:xfs_buftarg_flushed_since": {
+   "hash": "86edc352a4e7",
+   "stale": false,
+   "kind": "logic",
+   "mechanical_reason": "",
+   "role": {
+    "short": "그 뒤에 보낸 flush가 성공했나",
+    "does": "읽어 둔 번호보다 뒤에 보낸 flush가 성공했는지 답합니다. true면 내 data는 이미 안전합니다.",
+    "when": "fsync가 자기 flush를 보내기 직전."
+   },
+   "change": "새 함수입니다. 성공한 번호와 읽어 둔 번호를 비교하기만 합니다.",
+   "line_notes": [],
+   "why": "다른 task의 flush가 내 data를 덮었는지 판단하는 검사입니다.",
+   "why_source": {
+    "type": "commit-msg",
+    "commit": "78d5bf136239",
+    "quote": "Skip the fsync flush once a flush submitted after the data writes completed has succeeded."
+   },
+   "cases": [],
+   "risks": []
+  },
+  "2:fs/xfs/xfs_buf.c:xfs_buftarg_flush": {
+   "hash": "417777546b6f",
+   "stale": false,
+   "kind": "logic",
+   "mechanical_reason": "",
+   "role": {
+    "short": "flush를 보내고 결과를 기록",
+    "does": "device cache를 flush하고 끝날 때까지 기다립니다. 성공하면 다른 fsync도 알 수 있게 번호를 기록합니다.",
+    "when": "fsync가 건너뛰지 못하고 직접 flush해야 할 때."
+   },
+   "change": "새 함수입니다. 전에는 xfs_file_fsync()가 blkdev_issue_flush()를 직접 불렀습니다.",
+   "line_notes": [],
+   "why": "fsync끼리도 서로의 flush를 쓸 수 있게 합니다.",
+   "why_source": {
+    "type": "commit-msg",
+    "commit": "78d5bf136239",
+    "quote": "Number the flushes that the log and fsync send to devices with a volatile write cache."
+   },
+   "cases": [],
+   "risks": []
+  },
+  "2:fs/xfs/xfs_buf.h:struct xfs_buftarg": {
+   "hash": "e41e07964ef9",
+   "stale": false,
+   "kind": "logic",
+   "mechanical_reason": "",
+   "role": {
+    "short": "XFS가 쓰는 block device 하나",
+    "does": "data, log, realtime device를 하나씩 나타냅니다. buffer cache와 device 정보를 갖고 있습니다.",
+    "when": "mount할 때 만듭니다."
+   },
+   "change": "마지막으로 매긴 flush 번호(bt_flush_submitted)와 성공한 가장 큰 번호(bt_flush_completed)를 더합니다.",
+   "line_notes": [],
+   "why": "fsync가 flush하는 단위가 buftarg이므로 번호도 buftarg마다 둡니다.",
+   "why_source": {
+    "type": "commit-msg",
+    "commit": "78d5bf136239",
+    "quote": "Number the flushes that the log and fsync send to devices with a volatile write cache."
+   },
+   "cases": [],
+   "risks": []
+  },
+  "2:fs/xfs/xfs_buf.h:xfs_buftarg_flush_seq": {
+   "hash": "b0c433778dcc",
+   "stale": false,
+   "kind": "logic",
+   "mechanical_reason": "",
+   "role": {
+    "short": "마지막으로 매긴 flush 번호 읽기",
+    "does": "이 device의 flush에 매긴 번호 가운데 마지막 것을 읽습니다. 이보다 큰 번호의 flush는 내 data write가 끝난 뒤에 나간 것입니다.",
+    "when": "fsync에서 data write가 끝난 직후."
+   },
+   "change": "새 함수입니다. 읽기 앞에 smp_mb()를 두어, 끝난 write보다 먼저 읽지 않게 합니다.",
+   "line_notes": [],
+   "why": "data write가 끝난 때와 번호를 읽는 때의 순서가 맞아야 \"뒤에 보낸 flush\"라는 판단이 맞습니다.",
+   "why_source": {
+    "type": "commit-msg",
+    "commit": "78d5bf136239",
+    "quote": "Skip the fsync flush once a flush submitted after the data writes completed has succeeded."
+   },
+   "cases": [],
+   "risks": []
+  },
+  "2:fs/xfs/xfs_buf.h:xfs_buftarg_flush_start": {
+   "hash": "8f963dcae76d",
+   "stale": false,
+   "kind": "logic",
+   "mechanical_reason": "",
+   "role": {
+    "short": "보낼 flush의 번호 받기",
+    "does": "이제 보낼 flush의 번호를 하나 받습니다. volatile write cache가 없는 device면 번호를 매기지 않고 0을 돌려줍니다.",
+    "when": "fsync나 log code가 flush를 보내기 직전."
+   },
+   "change": "새 함수입니다. 전에는 flush를 번호 없이 보냈습니다.",
+   "line_notes": [],
+   "why": "보내기 전에 번호를 받아야, 번호를 읽은 때보다 뒤에 나간 flush인지 가릴 수 있습니다.",
+   "why_source": {
+    "type": "commit-msg",
+    "commit": "78d5bf136239",
+    "quote": "Number the flushes that the log and fsync send to devices with a volatile write cache."
+   },
+   "cases": [],
+   "risks": []
+  },
+  "2:fs/xfs/xfs_buf.h:(file scope)": {
+   "hash": "de56548ef47c",
+   "stale": false,
+   "kind": "mechanical",
+   "mechanical_reason": "`xfs_buf.c`에 새로 둔 함수 셋의 선언이다.",
+   "role": {
+    "short": "다른 file에서 부르려는 선언",
+    "does": "",
+    "when": ""
+   },
+   "change": "새 함수 셋의 prototype입니다.",
+   "line_notes": [],
+   "why": "",
+   "why_source": null,
+   "cases": [],
+   "risks": []
+  },
+  "2:fs/xfs/xfs_file.c:xfs_file_fsync": {
+   "hash": "b726c9d51a3e",
+   "stale": false,
+   "kind": "logic",
+   "mechanical_reason": "",
+   "role": {
+    "short": "fsync, fdatasync의 본체",
+    "does": "file의 data를 쓰고 기다린 뒤, inode의 변경을 log에 내보내고(log force), 필요하면 device cache를 flush합니다.",
+    "when": "application이 fsync()나 fdatasync()를 부를 때. O_DSYNC write 뒤에도 불릴 수 있습니다."
+   },
+   "change": "data write가 끝난 뒤 번호를 읽어 두고, 그 뒤에 보낸 flush가 이미 성공했으면 자기 flush를 건너뜁니다.",
+   "line_notes": [
+    {
+     "line": "submit_seq = xfs_buftarg_flush_seq(btp);",
+     "note": "data write가 끝난 뒤, log force 전에 읽습니다."
+    },
+    {
+     "line": "return xfs_buftarg_flush(btp);",
+     "note": "전과 같은 flush를 보내고, 성공하면 번호도 기록합니다."
+    }
+   ],
+   "why": "동시에 fsync하는 task가 많으면 저마다 보내는 flush가 처리량을 묶습니다.",
+   "why_source": {
+    "type": "commit-msg",
+    "commit": "78d5bf136239",
+    "quote": "With concurrent fsyncs, these flushes limit throughput."
+   },
+   "cases": [],
+   "risks": [
+    {
+     "sev": "low",
+     "at": {
+      "rev": "tip",
+      "path": "fs/xfs/xfs_file.c",
+      "lines": "132-134",
+      "quote": "if (log_flushed || xfs_buftarg_flushed_since(btp, submit_seq))"
+     },
+     "scene": "commit message의 측정에서 client가 1024개면 처리량은 늘지만 최대 지연의 중앙값은 0.51 s에서 0.96 s로 늘어납니다. 까닭은 message에 없습니다.",
+     "certainty": "open",
+     "source": {
+      "type": "commit-msg",
+      "commit": "78d5bf136239",
+      "quote": "1024  5518 ->  8947  0.51 s -> 0.96 s"
+     }
+    }
+   ]
+  },
+  "2:fs/xfs/xfs_log.c:xlog_ioend_work": {
+   "hash": "06c0a51fcba7",
+   "stale": false,
+   "kind": "logic",
+   "mechanical_reason": "",
+   "role": {
+    "short": "log write가 끝난 뒤의 처리",
+    "does": "iclog write의 결과를 봅니다. 오류면 file system을 shutdown합니다. 그다음 log state machine에 이 iclog의 I/O가 끝났다고 알립니다.",
+    "when": "iclog의 I/O가 끝난 뒤 workqueue에서."
+   },
+   "change": "iclog I/O가 오류 없이 끝나면 그 PREFLUSH의 번호를 기록합니다.",
+   "line_notes": [],
+   "why": "iclog의 PREFLUSH가 성공했는지는 I/O가 끝난 이곳에서 압니다.",
+   "why_source": {
+    "type": "commit-msg",
+    "commit": "78d5bf136239",
+    "quote": "Number the flushes that the log and fsync send to devices with a volatile write cache."
+   },
+   "cases": [],
+   "risks": [
+    {
+     "sev": "mid",
+     "at": {
+      "rev": "tip",
+      "path": "fs/xfs/xfs_log.c",
+      "lines": "1214-1215",
+      "quote": "if (!error && iclog->ic_flush_seq) xfs_buftarg_flush_done(log->l_targ, iclog->ic_flush_seq);"
+     },
+     "scene": "driver가 PREFLUSH의 오류를 버리고 성공으로 끝내면, 그 번호가 성공으로 기록됩니다. 이때 fsync는 자기 flush를 보내지 않으므로 오류를 알지 못합니다.",
+     "certainty": "code",
+     "source": {
+      "type": "commit-msg",
+      "commit": "78d5bf136239",
+      "quote": "Such an fsync misses a preflush error that a driver drops."
+     }
+    }
+   ]
+  },
+  "2:fs/xfs/xfs_log.c:xlog_flush_async": {
+   "hash": "17ac7fa3d8f5",
+   "stale": false,
+   "kind": "logic",
+   "mechanical_reason": "",
+   "role": {
+    "short": "기다리지 않고 flush 하나 보내기",
+    "does": "device 하나에 flush bio를 보내고 바로 돌아옵니다. 여러 device를 동시에 flush하려고 씁니다.",
+    "when": "xlog_flush_data_caches()에서 device마다 한 번."
+   },
+   "change": "bdev 대신 buftarg를 받고, 보낸 flush의 번호를 돌려줍니다.",
+   "line_notes": [],
+   "why": "번호는 device가 아니라 buftarg에 있으므로 buftarg를 받아야 합니다.",
+   "why_source": {
+    "type": "commit-msg",
+    "commit": "78d5bf136239",
+    "quote": "Number the flushes that the log and fsync send to devices with a volatile write cache."
+   },
+   "cases": [],
+   "risks": []
+  },
+  "2:fs/xfs/xfs_log.c:xlog_flush_data_caches": {
+   "hash": "31fe55f8b8ff",
+   "stale": false,
+   "kind": "logic",
+   "mechanical_reason": "",
+   "role": {
+    "short": "log를 쓰기 전에 다른 device들을 flush",
+    "does": "log가 data와 다른 device에 있거나 realtime device가 따로 있으면, log를 쓰기 전에 그 가운데 volatile write cache가 있는 device를 flush합니다. 하나라도 flush하면 log device도 함께 flush하고, 모두 끝나기를 기다립니다.",
+    "when": "xlog_write_iclog()에서, flush가 필요한 iclog일 때. device가 하나뿐이면 아무것도 보내지 않습니다."
+   },
+   "change": "device마다 받은 번호를, 모든 flush가 성공한 뒤에 기록합니다.",
+   "line_notes": [],
+   "why": "외부 log나 realtime 구성에서 log가 보낸 flush도 fsync가 쓸 수 있게 합니다.",
+   "why_source": {
+    "type": "commit-msg",
+    "commit": "78d5bf136239",
+    "quote": "Number the flushes that the log and fsync send to devices with a volatile write cache."
+   },
+   "cases": [],
+   "risks": []
+  },
+  "2:fs/xfs/xfs_log.c:xlog_write_iclog": {
+   "hash": "1734ad863fff",
+   "stale": false,
+   "kind": "logic",
+   "mechanical_reason": "",
+   "role": {
+    "short": "log buffer 하나를 disk에 쓰기",
+    "does": "log buffer(iclog) 하나를 disk에 보내고 끝나기를 기다리지 않습니다. log force가 내보내면 덜 찬 iclog도 씁니다. 순서를 지켜야 하는 iclog면 먼저 device cache를 flush합니다(PREFLUSH).",
+    "when": "log를 내보낼 때 (xlog_sync). fsync의 log force도 이 길로 옵니다."
+   },
+   "change": "iclog에 붙는 PREFLUSH도 번호를 받아 iclog에 적어 둡니다.",
+   "line_notes": [],
+   "why": "iclog에 붙는 PREFLUSH도 fsync가 쓸 수 있는 flush로 셉니다.",
+   "why_source": {
+    "type": "commit-msg",
+    "commit": "78d5bf136239",
+    "quote": "Number the flushes that the log and fsync send to devices with a volatile write cache."
+   },
+   "cases": [],
+   "risks": []
+  },
+  "2:fs/xfs/xfs_log_priv.h:struct xlog_in_core": {
+   "hash": "4e495fdc636d",
+   "stale": false,
+   "kind": "logic",
+   "mechanical_reason": "",
+   "role": {
+    "short": "memory에 있는 log buffer(iclog) 하나",
+    "does": "transaction의 변경을 모아 두었다가 한 번에 disk에 쓰는 buffer입니다. 여러 개를 돌려 씁니다.",
+    "when": "mount할 때 만듭니다."
+   },
+   "change": "이 iclog의 PREFLUSH가 받은 번호(ic_flush_seq)를 더합니다.",
+   "line_notes": [],
+   "why": "iclog를 보내는 곳과 I/O가 끝난 뒤의 처리 사이에 번호를 넘깁니다.",
+   "why_source": {
+    "type": "commit-msg",
+    "commit": "78d5bf136239",
+    "quote": "Number the flushes that the log and fsync send to devices with a volatile write cache."
+   },
+   "cases": [],
+   "risks": []
+  }
+ },
+ "orphaned": {},
+ "refute_note": "안 함 (저장소에 넣은 예시)"
+}
